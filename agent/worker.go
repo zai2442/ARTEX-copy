@@ -559,9 +559,10 @@ func workerSearchNotice(body string, tools []actool.CoreTool) string {
 //   - staticPart  = body + untrustedContentTail + workerTrafficBlock
 //   - dynamicHead = workerArtifactSpec(runDir) + noiseProfileBlock
 //
-// Custom DB prompts that reference {{.Now}} remain volatile inside staticPart.
+// Custom DB prompts that reference {{.Now}} fail to render and fall back to the
+// built-in default (the worker system prompt no longer provides {{.Now}}).
 func workerSystemParts(proxyAddr, caCert, dataDir, runDir string) (staticPart, dynamicHead string) {
-	body := renderSystem("worker", workerDefaultTmpl, WorkerVars{ProxyAddr: proxyAddr, DataDir: dataDir, Now: nowStr()})
+	body := renderSystem("worker", workerDefaultTmpl, WorkerVars{ProxyAddr: proxyAddr, DataDir: dataDir})
 	// caCert is present only when the recording MITM is on, which is exactly when
 	// the traffic_* tools are registered — so it gates the traffic-tool note.
 	// Optional finding guidance is added for every role after tool resolution.

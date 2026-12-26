@@ -34,15 +34,16 @@ func PromptOverride() func(agentKey string) (string, bool) {
 // Prompt-variable structs — fields mirror each agent's catalog (docs §5a) so a
 // user template referencing a catalog variable renders; referencing anything else
 // fails template execution and falls back to the built-in default.
-type PlannerVars struct{ Goal, Scope, AssetSummary, DataDir, Now string }
-type WorkerVars struct{ ProxyAddr, WorkerName, DataDir, Now string }
-type MainVars struct{ Goal, AssetSummary, FindingsSummary, DataDir, Now string }
-type GoalsVars struct{ EngagementDescription, DataDir, Now string }
+type PlannerVars struct{ Goal, Scope, AssetSummary, DataDir string }
+type WorkerVars struct{ ProxyAddr, WorkerName, DataDir string }
+type MainVars struct{ Goal, AssetSummary, FindingsSummary, DataDir string }
+type GoalsVars struct{ EngagementDescription, DataDir string }
 
-// nowStr is the server-local wall-clock string exposed as the universal {{.Now}}
-// prompt variable. renderSystem runs on every agent turn/round, so this is fresh
-// each run — a prompt can subtract it from a fixed start stamp to reason about
-// elapsed time (e.g. a timed benchmark's "last N hours" window).
+// nowStr is the server-local wall-clock string exposed as the {{.Now}} prompt
+// variable for the chat role only (chatVars). The four agent system roles
+// (planner/worker/mainagent/goals) no longer provide {{.Now}}: referencing it in
+// one of their custom prompts fails template execution and falls back to the
+// built-in default.
 func nowStr() string { return time.Now().Format("2006-01-02 15:04:05 MST") }
 
 // renderSystem returns the rendered system-prompt BODY (section [A]) for agentKey.

@@ -741,7 +741,7 @@ func plannerSystem(goal, dataDir, workDir string) string {
 }
 
 func plannerSystemWithMode(goal, dataDir, workDir string, compact bool) string {
-	body := renderSystem("planner", plannerDefaultTmpl, PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
+	body := renderSystem("planner", plannerDefaultTmpl, PlannerVars{Goal: goal, DataDir: dataDir})
 	return body + plannerCompactSystemNote(compact) + untrustedDataRules + plannerPlatformVoiceRule + plannerUnlockedChainsRule + plannerHistoryReadsRule + artifactSpec(workDir) + noiseProfileBlock()
 }
 
@@ -893,7 +893,6 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	constraints := ""
 	if p.wantConstraints() {
 		constraints = constraintBlock(ts)
-		sysBody += constraints // inject the operation constraints (if any) into the system prompt, bounding exploration
 	}
 	system, boundary := deferredSystem(sysBody, def)
 	if lessons := frameLessonsBlock(p.lessonsBlock); lessons != "" {

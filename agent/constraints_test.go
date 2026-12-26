@@ -109,23 +109,27 @@ func TestConstraintBlockReachesPlannerAndWorker(t *testing.T) {
 					provider := &progressProbeProvider{response: func(_ int, req llm.CompletionRequest) (llm.Message, string, error) {
 						requests++
 						system := strings.Join(req.System, "\n\n")
-						for _, r := range rules {
-							if strings.Contains(system, r.Text) != inject {
-								t.Fatalf("%s constraint injection=%v, rule=%q", role, inject, r.Text)
+						if role == "worker" {
+							for _, r := range rules {
+								if strings.Contains(system, r.Text) != inject {
+									t.Fatalf("%s constraint injection=%v, rule=%q", role, inject, r.Text)
+								}
 							}
-						}
-						if inject && !strings.Contains(system, block) {
-							t.Fatal("the shared constraint contract was not injected intact")
-						}
-						if role == "planner" && inject {
+							if inject && !strings.Contains(system, block) {
+								t.Fatal("the shared constraint contract was not injected intact")
+							}
+						} else { // planner: constraints live only in the goal anchor (user message)
+							if inject && strings.Contains(system, block) {
+								t.Fatal("planner system prompt must not carry operation constraints")
+							}
 							found := false
 							for _, m := range req.Messages {
 								for _, b := range m.Content {
 									found = found || strings.Contains(b.Text, strings.TrimSpace(block))
 								}
 							}
-							if !found {
-								t.Fatal("planner goal anchor lost operation constraints")
+							if found != inject {
+								t.Fatalf("planner constraint injection=%v, block in user messages=%v", inject, found)
 							}
 						}
 						return progressText("No tools executed in this request-assembly fixture."), "end_turn", nil

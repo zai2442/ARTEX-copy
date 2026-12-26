@@ -7,7 +7,8 @@ import (
 )
 
 // constraintBlock renders this task's operation constraints (task_constraints) as a
-// high-priority block appended to the planner/worker system prompt. allow/deny are
+// high-priority block. The worker injects it into the system prompt; the planner
+// injects it into the goal anchor at the end of the user message. allow/deny are
 // grouped; empty string when there are no constraints (or ts is nil). The framing
 // deliberately puts these ABOVE the exploration/expansion heuristics so a declared
 // boundary wins the tug-of-war against "chase another entry surface".
