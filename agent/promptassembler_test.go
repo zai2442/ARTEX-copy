@@ -81,6 +81,46 @@ func TestEmptyPartBoundaryIndex(t *testing.T) {
 	if !slices.Equal(res.System, []string{"", "x"}) || res.Boundary != 1 {
 		t.Fatalf("boundary must be the raw segment index: System=%q boundary=%d", res.System, res.Boundary)
 	}
+	if !slices.Equal(res.PartSegments, []int{0, 1}) {
+		t.Fatalf("part segments = %v, want [0 1]", res.PartSegments)
+	}
+}
+
+func TestPartSegmentMappingAndCacheBoundary(t *testing.T) {
+	parts := []PromptPart{
+		{Name: "a", Text: "A", Lifecycle: SessionStable, Placement: PlacementSystem, Source: SourceCode},
+		{Name: "b", Text: "B", Lifecycle: PerRun, Placement: PlacementSystem, Source: SourceDB, SegmentStart: true},
+		{Name: "c", Text: "C", Lifecycle: TaskStable, Placement: PlacementSystem, Source: SourceCode},
+	}
+	for _, tc := range []struct {
+		mode     BoundaryMode
+		boundary int
+		cache    []bool
+	}{
+		{BoundaryStaticPrefix, 1, []bool{true, false, false}},
+		{BoundaryWholePrompt, 2, []bool{true, true, true}},
+	} {
+		res, err := AssembleSystem(parts, tc.mode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Boundary != tc.boundary || !slices.Equal(res.PartSegments, []int{0, 1, 1}) {
+			t.Fatalf("mode %d: boundary=%d segments=%v", tc.mode, res.Boundary, res.PartSegments)
+		}
+		if err := ValidatePartSegments(res); err != nil {
+			t.Fatalf("valid mapping rejected: %v", err)
+		}
+		for i, segment := range res.PartSegments {
+			if got := segment < res.Boundary; got != tc.cache[i] {
+				t.Errorf("mode %d part %d cacheable=%v, want %v", tc.mode, i, got, tc.cache[i])
+			}
+		}
+	}
+
+	bad := AssemblyResult{Parts: []AssembledPart{{}}, PartSegments: nil, System: []string{"A"}, Boundary: 1}
+	if err := ValidatePartSegments(bad); err == nil {
+		t.Fatal("invalid mapping accepted")
+	}
 }
 
 func TestInvalidPartRejected(t *testing.T) {
@@ -175,7 +215,8 @@ func TestWorkerPromptPartsMatchLegacy(t *testing.T) {
 			legacySys, legacyBound := assembleWorkerSystem(staticPart, dynamicTail, def, split)
 
 			// New: parts + assembler.
-			parts := workerPromptParts("127.0.0.1:8788", caCert, "/data", "/data/tasks/1/i10", nil, availability, lessons, constraints, intentTask, launch, def, split)
+			constraintParts := []PromptPart{{Name: "constraints", Text: constraints, Lifecycle: TaskStable, Placement: PlacementSystem, Source: SourceOperator}}
+			parts := workerPromptParts("127.0.0.1:8788", caCert, "/data", "/data/tasks/1/i10", nil, availability, lessons, constraintParts, intentTask, launch, def, split)
 			res, err := AssembleSystem(parts, workerBoundaryMode(split))
 			if err != nil {
 				t.Fatalf("AssembleSystem: %v", err)

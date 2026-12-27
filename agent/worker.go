@@ -619,7 +619,7 @@ func workerStaticPromptParts(proxyAddr, caCert, dataDir string, tools []actool.C
 // legacy order. availability/lessons/constraints/intentTask/launch are rendered
 // by the caller; an empty string omits its part. split marks the per-run artifact
 // spec as the start of the dynamic segment (ARTEX_CACHE_PREFIX=1).
-func workerDynamicPromptParts(runDir string, availability, lessons, constraints, intentTask, launch string, split bool) []PromptPart {
+func workerDynamicPromptParts(runDir string, availability, lessons string, constraints []PromptPart, intentTask, launch string, split bool) []PromptPart {
 	var parts []PromptPart
 	add := func(name, text string, lc Lifecycle) {
 		if text != "" {
@@ -630,7 +630,7 @@ func workerDynamicPromptParts(runDir string, availability, lessons, constraints,
 	add("noise_profile", noiseProfileBlock(), TaskStable)
 	add("tool_availability", availability, TaskStable)
 	add("lessons", lessons, PerRun)
-	add("constraints", constraints, TaskStable)
+	parts = append(parts, constraints...)
 	add("intent_task", intentTask, PerRun)
 	add("launch_instruction", launch, PerRun)
 	return parts
@@ -641,7 +641,7 @@ func workerDynamicPromptParts(runDir string, availability, lessons, constraints,
 // ARTEX_CACHE_PREFIX flag: when set, the per-run artifact spec starts a new
 // segment and the deferred-tools block merges into the dynamic segment; when
 // clear, everything except the deferred-tools block merges into one segment.
-func workerPromptParts(proxyAddr, caCert, dataDir, runDir string, tools []actool.CoreTool, availability, lessons, constraints, intentTask, launch string, def DeferredInfo, split bool) []PromptPart {
+func workerPromptParts(proxyAddr, caCert, dataDir, runDir string, tools []actool.CoreTool, availability, lessons string, constraints []PromptPart, intentTask, launch string, def DeferredInfo, split bool) []PromptPart {
 	parts := workerStaticPromptParts(proxyAddr, caCert, dataDir, tools)
 	parts = append(parts, workerDynamicPromptParts(runDir, availability, lessons, constraints, intentTask, launch, split)...)
 	parts = append(parts, deferredPromptParts(def, !split)...)
@@ -916,9 +916,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	overview += deadEndsBlock(ts, workerEnv)
 	availability := toolAvailabilityBlock(ctx)
 	lessons := frameLessonsBlock(w.lessonsBlock)
-	constraints := ""
+	var constraintParts []PromptPart
 	if w.wantConstraints() {
-		constraints = constraintBlock(ts) // inject the operation constraints (if any) into the system prompt; the worker strictly obeys them during execution
+		constraintParts = constraintPromptParts(ts) // inject operator constraints with code framing kept separately for provenance
 	}
 	// intent block → launch instruction in the system tail; intent-anchored assets
 	// carry target-influenced fields (PageTitle, Description, etc.) and go into
@@ -956,12 +956,13 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		}
 	}
 	launch := "\n\nStart executing the intent above: do only it, produce only facts, assets, findings, stop when done."
-	parts := workerPromptParts(w.proxyAddr, w.proxyCACert, w.workDir, runDir, tools, availability, lessons, constraints, intentTask, launch, def, cachePrefixEnabled())
+	parts := workerPromptParts(w.proxyAddr, w.proxyCACert, w.workDir, runDir, tools, availability, lessons, constraintParts, intentTask, launch, def, cachePrefixEnabled())
 	res, asmErr := AssembleSystem(parts, workerBoundaryMode(cachePrefixEnabled()))
 	if asmErr != nil {
 		return "", WriteCounts{}, fmt.Errorf("worker system prompt assembly: %w", asmErr)
 	}
 	system, boundary := res.System, res.Boundary
+	provider := WrapContextTelemetryProvider(w.prov, "worker", res, untrustedBoundaryEnabled())
 	// The task-level deadline (injected via ctx) clamps this run's wall-clock budget +
 	// decides the wrap-up prompt (see taskclock.go).
 	tc := taskClockFrom(ctx)
@@ -975,7 +976,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		settle = wrapupSettlementForTask("worker", []string{"Bash", "shell_open", "shell_send", pyExecToolName}, clamped)
 	}
 	opts := agentcore.Options{
-		Provider:        w.prov,
+		Provider:        provider,
 		SystemPrompt:    system,
 		DynamicBoundary: boundary,
 		Tools:           withWebFetch(ctx, tools, w.proxyAddr, w.proxyCACert),

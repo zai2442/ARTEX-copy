@@ -1,6 +1,7 @@
 package db
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -10,25 +11,26 @@ import (
 // It records only byte sizes, counts, token usage,
 // and call metadata — never any prompt, tool, or message content.
 type LLMContext struct {
-	TaskID                 string `json:"task_id"`
-	Worker                 string `json:"worker"`
-	Model                  string `json:"model"`
-	Profile                string `json:"profile"`
-	ToolCount              int    `json:"tool_count"`
-	MessageCount           int    `json:"message_count"`
-	SystemStaticBytes      int64  `json:"system_static_bytes"`
-	SystemDynamicBytes     int64  `json:"system_dynamic_bytes"`
-	ToolsBytes             int64  `json:"tools_bytes"`
-	MessagesUserBytes      int64  `json:"messages_user_bytes"`
-	MessagesAssistantBytes int64  `json:"messages_assistant_bytes"`
-	MessagesOtherBytes     int64  `json:"messages_other_bytes"`
-	ToolResultBytes        int64  `json:"tool_result_bytes"`
-	LastMessageBytes       int64  `json:"last_message_bytes"`
-	InputTokens            int    `json:"input_tokens"`
-	OutputTokens           int    `json:"output_tokens"`
-	CacheRead              int    `json:"cache_read"`
-	CacheWrite             int    `json:"cache_write"`
-	Status                 string `json:"status"`
+	TaskID                 string          `json:"task_id"`
+	Worker                 string          `json:"worker"`
+	Model                  string          `json:"model"`
+	Profile                string          `json:"profile"`
+	ToolCount              int             `json:"tool_count"`
+	MessageCount           int             `json:"message_count"`
+	SystemStaticBytes      int64           `json:"system_static_bytes"`
+	SystemDynamicBytes     int64           `json:"system_dynamic_bytes"`
+	ToolsBytes             int64           `json:"tools_bytes"`
+	MessagesUserBytes      int64           `json:"messages_user_bytes"`
+	MessagesAssistantBytes int64           `json:"messages_assistant_bytes"`
+	MessagesOtherBytes     int64           `json:"messages_other_bytes"`
+	ToolResultBytes        int64           `json:"tool_result_bytes"`
+	LastMessageBytes       int64           `json:"last_message_bytes"`
+	InputTokens            int             `json:"input_tokens"`
+	OutputTokens           int             `json:"output_tokens"`
+	CacheRead              int             `json:"cache_read"`
+	CacheWrite             int             `json:"cache_write"`
+	Status                 string          `json:"status"`
+	PartsMeta              json.RawMessage `json:"parts_meta,omitempty"`
 }
 
 // TotalMeasuredBytes returns the partition sum of request section bytes
@@ -158,22 +160,29 @@ INSERT INTO llm_context(
     system_static_bytes, system_dynamic_bytes, tools_bytes,
     messages_user_bytes, messages_assistant_bytes, messages_other_bytes,
     tool_result_bytes, last_message_bytes,
-    input_tokens, output_tokens, cache_read, cache_write, status
+    input_tokens, output_tokens, cache_read, cache_write, status, parts_meta
 ) VALUES (
     NULLIF($1,''), NULLIF($2,''), NULLIF($3,''), NULLIF($4,''),
     $5, $6,
     $7, $8, $9,
     $10, $11, $12,
     $13, $14,
-    $15, $16, $17, $18, $19
+    $15, $16, $17, $18, $19, $20::jsonb
 )`,
 		c.TaskID, c.Worker, c.Model, c.Profile,
 		c.ToolCount, c.MessageCount,
 		c.SystemStaticBytes, c.SystemDynamicBytes, c.ToolsBytes,
 		c.MessagesUserBytes, c.MessagesAssistantBytes, c.MessagesOtherBytes,
 		c.ToolResultBytes, c.LastMessageBytes,
-		c.InputTokens, c.OutputTokens, c.CacheRead, c.CacheWrite, status)
+		c.InputTokens, c.OutputTokens, c.CacheRead, c.CacheWrite, status, nullableJSON(c.PartsMeta))
 	return err
+}
+
+func nullableJSON(raw json.RawMessage) any {
+	if len(raw) == 0 {
+		return nil
+	}
+	return string(raw)
 }
 
 const llmContextTotalBytesExpr = `(system_static_bytes + system_dynamic_bytes + tools_bytes + messages_user_bytes + messages_assistant_bytes + messages_other_bytes)`

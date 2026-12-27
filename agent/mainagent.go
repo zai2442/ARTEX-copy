@@ -158,8 +158,9 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 		return "", fmt.Errorf("mainagent system prompt assembly: %w", asmErr)
 	}
 	system, boundary := res.System, res.Boundary
+	provider := WrapContextTelemetryProvider(m.prov, "mainagent", res, untrustedBoundaryEnabled())
 	opts := agentcore.Options{
-		Provider:        m.prov,
+		Provider:        provider,
 		SystemPrompt:    system,
 		DynamicBoundary: boundary,
 		Tools:           tools,

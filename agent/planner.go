@@ -937,7 +937,8 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	if tc.DeadlineUnix > 0 {
 		settle = wrapupSettlementForTask("planner", nil, clamped)
 	}
-	observedProvider := &planningProvider{Provider: p.prov, budget: budgetRound.Meter}
+	telemetryProvider := WrapContextTelemetryProvider(p.prov, "planner", res, untrustedBoundaryEnabled())
+	observedProvider := &planningProvider{Provider: telemetryProvider, budget: budgetRound.Meter}
 	opts := agentcore.Options{
 		Provider:        observedProvider,
 		SystemPrompt:    system,

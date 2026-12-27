@@ -1,6 +1,7 @@
 package llmrec
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"os"
@@ -44,6 +45,55 @@ type ContextMetrics struct {
 	MessagesOtherBytes     int64
 	ToolResultBytes        int64
 	LastMessageBytes       int64
+}
+
+// PromptPartMeta stores prompt structure and hashes without retaining part text.
+type PromptPartMeta struct {
+	Index     int    `json:"index"`
+	Name      string `json:"name"`
+	Lifecycle string `json:"lifecycle"`
+	Placement string `json:"placement"`
+	Source    string `json:"source"`
+	Cacheable bool   `json:"cacheable"`
+	Degraded  bool   `json:"degraded"`
+	Hash      string `json:"hash"`
+}
+
+// ContextTelemetryMeta is the versioned, per-lane System prompt fingerprint.
+type ContextTelemetryMeta struct {
+	SchemaVersion int              `json:"schema_version"`
+	Lane          string           `json:"lane"`
+	Parts         []PromptPartMeta `json:"parts"`
+	SystemHash    string           `json:"system_hash"`
+	CacheBoundary int              `json:"cache_boundary"`
+}
+
+type promptMetaContextKey struct{}
+
+// WithContextTelemetryMeta attaches an immutable snapshot for one provider call.
+func WithContextTelemetryMeta(ctx context.Context, meta *ContextTelemetryMeta) context.Context {
+	if ctx == nil || meta == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, promptMetaContextKey{}, cloneContextTelemetryMeta(meta))
+}
+
+// ContextTelemetryMetaFrom returns a defensive snapshot of per-call metadata.
+func ContextTelemetryMetaFrom(ctx context.Context) *ContextTelemetryMeta {
+	if ctx == nil {
+		return nil
+	}
+	meta, _ := ctx.Value(promptMetaContextKey{}).(*ContextTelemetryMeta)
+	return cloneContextTelemetryMeta(meta)
+}
+
+func cloneContextTelemetryMeta(meta *ContextTelemetryMeta) *ContextTelemetryMeta {
+	if meta == nil {
+		return nil
+	}
+	copy := *meta
+	copy.Parts = append([]PromptPartMeta(nil), meta.Parts...)
+	return &copy
 }
 
 // MeasureContext computes deterministic byte sizes and counts for req without
@@ -140,11 +190,11 @@ func joinedSegmentBytes(segs []string) int64 {
 
 // recordContext appends one row to llm_context when r.pg is configured.
 // Best-effort: logs and continues on error so telemetry never disrupts calls.
-func (r *Recorder) recordContext(taskID, worker string, m ContextMetrics, usage llm.Usage, status string) {
+func (r *Recorder) recordContext(taskID, worker string, m ContextMetrics, meta *ContextTelemetryMeta, usage llm.Usage, status string) {
 	if r.pg == nil {
 		return
 	}
-	err := r.pg.InsertLLMContext(&db.LLMContext{
+	row := &db.LLMContext{
 		TaskID:                 taskID,
 		Worker:                 worker,
 		Model:                  r.model,
@@ -164,7 +214,15 @@ func (r *Recorder) recordContext(taskID, worker string, m ContextMetrics, usage 
 		CacheRead:              usage.CacheReadTokens,
 		CacheWrite:             usage.CacheWriteTokens,
 		Status:                 status,
-	})
+	}
+	if meta != nil {
+		if encoded, err := json.Marshal(meta); err == nil {
+			row.PartsMeta = encoded
+		} else {
+			slog.Warn("[llmcontext] parts metadata serialization failed", "err", err)
+		}
+	}
+	err := r.pg.InsertLLMContext(row)
 	if err != nil {
 		slog.Error("[llmcontext] insert failed", "err", err)
 	}

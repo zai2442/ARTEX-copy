@@ -198,6 +198,24 @@ func TestMeasureContextExactSizesAndBoundaryModes(t *testing.T) {
 	}
 }
 
+func TestContextTelemetryMetaDefensiveCopy(t *testing.T) {
+	meta := &ContextTelemetryMeta{
+		SchemaVersion: 1,
+		Lane:          "worker",
+		Parts:         []PromptPartMeta{{Index: 0, Name: "body", Hash: "original"}},
+	}
+	ctx := WithContextTelemetryMeta(context.Background(), meta)
+	meta.Parts[0].Name = "mutated after attach"
+	got := ContextTelemetryMetaFrom(ctx)
+	if got == nil || got.Parts[0].Name != "body" {
+		t.Fatalf("context retained mutable metadata: %+v", got)
+	}
+	got.Parts[0].Name = "mutated after read"
+	if again := ContextTelemetryMetaFrom(ctx); again.Parts[0].Name != "body" {
+		t.Fatalf("getter did not return a defensive copy: %+v", again)
+	}
+}
+
 func TestContextTelemetryFlagOffAndOnPostgres(t *testing.T) {
 	dsn := os.Getenv("ARTEX_PG_DSN")
 	if dsn == "" {
@@ -283,6 +301,13 @@ func TestContextTelemetryFlagOffAndOnPostgres(t *testing.T) {
 	}
 	recOn := Wrap(syntheticTelemetryProvider{usage: wantUsage}, pg, "claude-test", "prof-a", "", "", func() bool { return false })
 	ctxOn := transcript.WithSessionID(WithTaskID(context.Background(), taskOn), "exp2-planner")
+	ctxOn = WithContextTelemetryMeta(ctxOn, &ContextTelemetryMeta{
+		SchemaVersion: 1,
+		Lane:          "planner",
+		Parts:         []PromptPartMeta{{Index: 0, Name: "planner_body", Lifecycle: "task_stable", Placement: "system", Source: "db", Cacheable: true, Hash: "0123456789abcdef"}},
+		SystemHash:    "fedcba9876543210",
+		CacheBoundary: 1,
+	})
 	for _, err := range recOn.Stream(ctxOn, req) {
 		if err != nil {
 			t.Fatal(err)
@@ -312,7 +337,7 @@ SELECT worker, model, profile, tool_count, message_count,
        system_static_bytes, system_dynamic_bytes, tools_bytes,
        messages_user_bytes, messages_assistant_bytes, messages_other_bytes,
        tool_result_bytes, last_message_bytes,
-       input_tokens, output_tokens, cache_read, cache_write, status
+       input_tokens, output_tokens, cache_read, cache_write, status, parts_meta
 FROM llm_context WHERE task_id=$1 ORDER BY id`, taskOn)
 	if err != nil {
 		t.Fatal(err)
@@ -326,7 +351,7 @@ FROM llm_context WHERE task_id=$1 ORDER BY id`, taskOn)
 			&c.SystemStaticBytes, &c.SystemDynamicBytes, &c.ToolsBytes,
 			&c.MessagesUserBytes, &c.MessagesAssistantBytes, &c.MessagesOtherBytes,
 			&c.ToolResultBytes, &c.LastMessageBytes,
-			&c.InputTokens, &c.OutputTokens, &c.CacheRead, &c.CacheWrite, &c.Status,
+			&c.InputTokens, &c.OutputTokens, &c.CacheRead, &c.CacheWrite, &c.Status, &c.PartsMeta,
 		); err != nil {
 			t.Fatal(err)
 		}
@@ -347,6 +372,13 @@ FROM llm_context WHERE task_id=$1 ORDER BY id`, taskOn)
 			c.ToolResultBytes != wantMetrics.ToolResultBytes ||
 			c.LastMessageBytes != wantMetrics.LastMessageBytes {
 			t.Fatalf("row %d metrics = %+v, want %+v", i, c, wantMetrics)
+		}
+		var meta ContextTelemetryMeta
+		if err := json.Unmarshal(c.PartsMeta, &meta); err != nil {
+			t.Fatalf("row %d parts_meta = %q: %v", i, c.PartsMeta, err)
+		}
+		if meta.Lane != "planner" || meta.Parts[0].Name != "planner_body" {
+			t.Fatalf("row %d parts_meta = %+v", i, meta)
 		}
 	}
 	if got[0].Status != "ok" || got[0].InputTokens != 1200 || got[0].CacheRead != 800 || got[0].CacheWrite != 100 ||

@@ -31,6 +31,42 @@ func TestConstraintBlockEmpty(t *testing.T) {
 	}
 }
 
+func TestConstraintPromptPartsPreserveTextAndSources(t *testing.T) {
+	d := testDB(t)
+	defer d.Close()
+	task, err := d.CreateTask("Constraint parts fixture", "Check an authorized endpoint", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+	ts := d.Exploration(task.ExplorationID)
+	for _, c := range []db.Constraint{
+		{Kind: "allow", Text: "operator allow text"},
+		{Kind: "allow", Text: "second allow text"},
+		{Kind: "deny", Text: "operator deny text"},
+	} {
+		if _, err := ts.AddConstraint(c.Kind, c.Text, "human"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	parts := constraintPromptParts(ts)
+	if got, want := joinPartText(parts), constraintBlock(ts); got != want {
+		t.Fatalf("split constraint bytes differ:\n got %q\nwant %q", got, want)
+	}
+	operatorParts := 0
+	for _, part := range parts {
+		if part.Source == SourceOperator {
+			operatorParts++
+			if strings.Contains(part.Text, "operations:") || strings.Contains(part.Text, "Restrictions apply") {
+				t.Errorf("code framing mislabeled as operator content: %+v", part)
+			}
+		}
+	}
+	if operatorParts != 3 {
+		t.Fatalf("operator-source parts = %d, want 3: %+v", operatorParts, parts)
+	}
+}
+
 // Both execution roles consume the same operation-constraint contract. Check
 // the real request assembly so a prompt fix cannot silently miss one role or
 // bypass the task's existing constraint-injection switch.

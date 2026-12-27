@@ -202,8 +202,9 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 			emit(r)
 		}
 	}
+	telemetryProvider := WrapContextTelemetryProvider(prov, "goals", res, false)
 	session := newSession(agentcore.Options{
-		Provider:               prov,
+		Provider:               telemetryProvider,
 		SystemPrompt:           res.System,
 		DynamicBoundary:        res.Boundary, // the whole static system prompt gets a cache breakpoint across the turns
 		Tools:                  tools,

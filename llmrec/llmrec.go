@@ -273,6 +273,7 @@ type recordedCall struct {
 	worker         string
 	expID          int64
 	ctxMetrics     ContextMetrics
+	partsMeta      *ContextTelemetryMeta
 	reqBody        string
 	capt           *Capture
 }
@@ -306,6 +307,7 @@ func (r *Recorder) beginCall(ctx context.Context, req llm.CompletionRequest) (co
 	if c.collectContext {
 		c.ctxMetrics = MeasureContext(req)
 	}
+	c.partsMeta = ContextTelemetryMetaFrom(ctx)
 
 	// Serialize the request only when storing bodies (this is the expensive part).
 	// Alongside it, attach a Capture so the HTTP transport can hand back the
@@ -328,7 +330,7 @@ func (c *recordedCall) finish(ctx context.Context, usage llm.Usage, stopReason, 
 	c.r.recordUsage(ctx, c.taskID, c.expID, c.worker, usage, int(time.Since(c.start).Milliseconds()), status)
 	// Context size telemetry (on by default) — independent of recordBodies.
 	if c.collectContext {
-		c.r.recordContext(c.taskID, c.worker, c.ctxMetrics, usage, status)
+		c.r.recordContext(c.taskID, c.worker, c.ctxMetrics, c.partsMeta, usage, status)
 	}
 	// Heavy trace row — only when body recording is on.
 	if c.recordBodies {

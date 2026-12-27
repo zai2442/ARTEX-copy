@@ -267,8 +267,9 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		return "", fmt.Errorf("chat system prompt assembly: %w", asmErr)
 	}
 	system, boundary := res.System, res.Boundary
+	provider := WrapContextTelemetryProvider(c.prov, "chat", res, untrustedBoundaryEnabled())
 	opts := agentcore.Options{
-		Provider:        c.prov,
+		Provider:        provider,
 		SystemPrompt:    system,
 		DynamicBoundary: boundary,
 		Tools:           tools,

@@ -28,9 +28,10 @@ const (
 // AssemblyResult is the assembler's output. Parts carries each part's effective
 // Cacheable and DegradedReason; System/Boundary are what the lane hands to norma.
 type AssemblyResult struct {
-	Parts    []AssembledPart
-	System   []string
-	Boundary int
+	Parts        []AssembledPart
+	PartSegments []int
+	System       []string
+	Boundary     int
 }
 
 // AssembleSystem validates System-placement parts, derives each part's effective
@@ -92,12 +93,16 @@ func AssembleSystem(parts []PromptPart, mode BoundaryMode) (AssemblyResult, erro
 	//    assembleWorkerSystem / frameLessonsBlock), which is the one place the
 	//    assembler normalizes text.
 	segs := make([]string, 0, 1)
+	partSegments := make([]int, len(sys))
 	cur := strings.Builder{}
+	segmentIndex := 0
 	for i, p := range sys {
 		if p.SegmentStart && i > 0 {
 			segs = append(segs, cur.String())
 			cur.Reset()
+			segmentIndex++
 		}
+		partSegments[i] = segmentIndex
 		cur.WriteString(p.Text)
 	}
 	segs = append(segs, cur.String())
@@ -108,22 +113,43 @@ func AssembleSystem(parts []PromptPart, mode BoundaryMode) (AssemblyResult, erro
 	// 4. Derive the cache boundary.
 	boundary := len(segs)
 	if mode == BoundaryStaticPrefix && firstPerRun >= 0 {
-		boundary = partSegmentIndex(sys, firstPerRun)
+		boundary = partSegments[firstPerRun]
 	}
 
-	return AssemblyResult{Parts: assembled, System: segs, Boundary: boundary}, nil
+	result := AssemblyResult{Parts: assembled, PartSegments: partSegments, System: segs, Boundary: boundary}
+	if err := ValidatePartSegments(result); err != nil {
+		return AssemblyResult{}, err
+	}
+	return result, nil
 }
 
-// partSegmentIndex maps a part index to its System segment index given the
-// SegmentStart markers.
-func partSegmentIndex(parts []PromptPart, partIdx int) int {
-	seg := 0
-	for i := 0; i <= partIdx; i++ {
-		if i > 0 && parts[i].SegmentStart {
-			seg++
+// ValidatePartSegments checks the assembler-owned part-to-System-segment map.
+// Consumers must fail closed rather than reconstructing segmentation from
+// PromptPart.SegmentStart independently.
+func ValidatePartSegments(res AssemblyResult) error {
+	if len(res.PartSegments) != len(res.Parts) {
+		return fmt.Errorf("prompt part segment mapping has %d entries for %d parts", len(res.PartSegments), len(res.Parts))
+	}
+	if res.Boundary < 0 || res.Boundary > len(res.System) {
+		return fmt.Errorf("prompt cache boundary %d outside %d System segments", res.Boundary, len(res.System))
+	}
+	prev := -1
+	seenNonCacheable := false
+	for i, segment := range res.PartSegments {
+		if segment < 0 || segment >= len(res.System) {
+			return fmt.Errorf("prompt part %d maps to invalid System segment %d", i, segment)
+		}
+		if segment < prev {
+			return fmt.Errorf("prompt part segment mapping decreases at part %d", i)
+		}
+		prev = segment
+		if segment >= res.Boundary {
+			seenNonCacheable = true
+		} else if seenNonCacheable {
+			return fmt.Errorf("prompt cacheable parts are not a contiguous prefix (part %d)", i)
 		}
 	}
-	return seg
+	return nil
 }
 
 // ValidateOrdering reports diagnostic warnings over an assembled result (the
