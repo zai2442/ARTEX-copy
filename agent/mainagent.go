@@ -108,6 +108,21 @@ func mainAgentSystem(goal, dataDir, _ string) string {
 	return body + untrustedContentTail(body) + delegatedModeRule
 }
 
+// mainAgentPromptParts builds the main agent's system prompt as PromptParts in
+// legacy order: body, untrusted-content tail, delegated-mode rule, then deferred
+// guidance/block. The prompt has no per-run content, so the cacheable prefix is
+// the whole prompt.
+func mainAgentPromptParts(goal, dataDir string, def DeferredInfo) []PromptPart {
+	rp := renderSystemSource("mainagent", mainAgentDefaultTmpl, MainVars{Goal: goal, DataDir: dataDir})
+	parts := []PromptPart{{Name: "mainagent_body", Text: rp.Text, Lifecycle: TaskStable, Placement: PlacementSystem, Source: rp.Source}}
+	if tail := untrustedContentTail(rp.Text); tail != "" {
+		parts = append(parts, PromptPart{Name: "untrusted_content_tail", Text: tail, Lifecycle: SessionStable, Placement: PlacementSystem, Source: SourceCode})
+	}
+	parts = append(parts, PromptPart{Name: "delegated_mode_rule", Text: delegatedModeRule, Lifecycle: SessionStable, Placement: PlacementSystem, Source: SourceCode})
+	parts = append(parts, deferredPromptParts(def, true)...)
+	return parts
+}
+
 // Chat handles one human message and returns the assistant reply. emit, if
 // non-nil, receives each execution step (thinking / tool_use / tool_result /
 // text / result) so the main-agent session shows its work — exactly like the
@@ -138,7 +153,11 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 	// the main run directory <workDir>/tasks/<taskID>/main, created up front.
 	mainDir := ensureRunDir(m.workDir, taskID, 0)
 	ctx = intercept.WithReviewWorkingDirectory(ctx, mainDir)
-	system, boundary := deferredSystem(mainAgentSystem(goal, m.workDir, mainDir), def)
+	res, asmErr := AssembleSystem(mainAgentPromptParts(goal, m.workDir, def), BoundaryStaticPrefix)
+	if asmErr != nil {
+		return "", fmt.Errorf("mainagent system prompt assembly: %w", asmErr)
+	}
+	system, boundary := res.System, res.Boundary
 	opts := agentcore.Options{
 		Provider:        m.prov,
 		SystemPrompt:    system,

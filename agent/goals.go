@@ -74,6 +74,20 @@ type GoalSpec struct {
 	VulnClass string `json:"vulnclass,omitempty"`
 }
 
+// goalsPromptParts builds the goals-decomposer system prompt as PromptParts in
+// legacy order: body, optional scope tail, optional verification guidance.
+func goalsPromptParts(dataDir string, withScopeTail bool, verificationGuidance string) []PromptPart {
+	rp := renderSystemSource("goals", goalsDefaultTmpl, GoalsVars{DataDir: dataDir})
+	parts := []PromptPart{{Name: "goals_body", Text: rp.Text, Lifecycle: SessionStable, Placement: PlacementSystem, Source: rp.Source}}
+	if withScopeTail {
+		parts = append(parts, PromptPart{Name: "scope_tail", Text: goalsScopeTail, Lifecycle: TaskStable, Placement: PlacementSystem, Source: SourceCode})
+	}
+	if verificationGuidance != "" {
+		parts = append(parts, PromptPart{Name: "verification_guidance", Text: verificationGuidance, Lifecycle: SessionStable, Placement: PlacementSystem, Source: SourceCode})
+	}
+	return parts
+}
+
 // ErrGoalDecompositionContract reports that the Goal Decomposer did not submit
 // at least one non-empty goal through a structured set_goals tool call even
 // after the single strict retry.
@@ -158,7 +172,8 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 	// Description rides in the user message (same channel as the goal), NOT via the
 	// {{.EngagementDescription}} template var — else a prompt that references the var
 	// would inject the description twice. System prompt stays pure static instructions.
-	sys := renderSystem("goals", goalsDefaultTmpl, GoalsVars{DataDir: dataDir})
+	rp := renderSystemSource("goals", goalsDefaultTmpl, GoalsVars{DataDir: dataDir})
+	parts := []PromptPart{{Name: "goals_body", Text: rp.Text, Lifecycle: SessionStable, Placement: PlacementSystem, Source: rp.Source}}
 	// set_constraints is always available (it does not depend on the asset store): the body
 	// already contains the "extract operation constraints before decomposing goals" step
 	// (wording editable on the agent edit page); here we only need to wire the tool.
@@ -166,11 +181,15 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 	// Wire add_task_scope only when we have a real asset store + task to write to.
 	// The scope-extraction tail is appended in lockstep so the prompt never asks for
 	// a tool that isn't present.
-	if as != nil && taskID > 0 {
+	withScopeTail := as != nil && taskID > 0
+	if withScopeTail {
 		tools = append(tools, tsx.addTaskScope())
-		sys += goalsScopeTail
 	}
-	sys += verificationGuidance
+	parts = goalsPromptParts(dataDir, withScopeTail, verificationGuidance)
+	res, asmErr := AssembleSystem(parts, BoundaryStaticPrefix)
+	if asmErr != nil {
+		return nil, fmt.Errorf("goals system prompt assembly: %w", asmErr)
+	}
 	userMsg := "Task goal:\n" + trimmedGoal
 	if d := strings.TrimSpace(desc); d != "" {
 		userMsg += "\n\nTask description (background information, may include target scope / flag count / engagement notes; for reference only — do not invent anything it does not mention):\n" + d
@@ -185,8 +204,8 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 	}
 	session := newSession(agentcore.Options{
 		Provider:               prov,
-		SystemPrompt:           []string{sys},
-		DynamicBoundary:        1, // the whole static system prompt gets a cache breakpoint across the turns
+		SystemPrompt:           res.System,
+		DynamicBoundary:        res.Boundary, // the whole static system prompt gets a cache breakpoint across the turns
 		Tools:                  tools,
 		PermissionMode:         acperm.ModeBypass,
 		DisableBackgroundTasks: true,

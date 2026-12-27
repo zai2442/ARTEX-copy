@@ -109,6 +109,35 @@ func chatSystem(agentKey, dataDir, workDir string) string {
 	return body + chatWorkDirSpec(workDir) + noiseProfileBlock()
 }
 
+// chatPromptParts builds a chat agent's system prompt as PromptParts in legacy
+// order. The body is PerRun because chatVars.Now (1-second resolution) is baked
+// into the rendered text each turn; the whole prompt is still cached as one unit
+// (BoundaryWholePrompt), matching legacy deferredSystem. noSandboxNote/sandboxNote
+// are the pre-rendered conditional tails from Chat.
+func chatPromptParts(agentKey, dataDir, workDir string, noSandbox bool, noSandboxNote, sandboxNote string, def DeferredInfo) []PromptPart {
+	rp := renderSystemSource(agentKey, DefaultAssistantPrompt, chatVars{DataDir: dataDir, Now: nowStr()})
+	parts := []PromptPart{{Name: "chat_body", Text: rp.Text, Lifecycle: PerRun, Placement: PlacementSystem, Source: rp.Source}}
+	if tail := untrustedContentTail(rp.Text); tail != "" {
+		parts = append(parts, PromptPart{Name: "untrusted_content_tail", Text: tail, Lifecycle: SessionStable, Placement: PlacementSystem, Source: SourceCode})
+	}
+	if isOrchestrationChatAgent(agentKey) {
+		parts = append(parts, PromptPart{Name: "delegated_mode_rule", Text: delegatedModeRule, Lifecycle: SessionStable, Placement: PlacementSystem, Source: SourceCode})
+	} else {
+		parts = append(parts, PromptPart{Name: "work_dir_spec", Text: chatWorkDirSpec(workDir), Lifecycle: SessionStable, Placement: PlacementSystem, Source: SourceCode})
+		if np := noiseProfileBlock(); np != "" {
+			parts = append(parts, PromptPart{Name: "noise_profile", Text: np, Lifecycle: SessionStable, Placement: PlacementSystem, Source: SourceCode})
+		}
+	}
+	if noSandboxNote != "" {
+		parts = append(parts, PromptPart{Name: "no_sandbox_note", Text: noSandboxNote, Lifecycle: SessionStable, Placement: PlacementSystem, Source: SourceCode})
+	}
+	if sandboxNote != "" {
+		parts = append(parts, PromptPart{Name: "sandbox_paths_note", Text: sandboxNote, Lifecycle: SessionStable, Placement: PlacementSystem, Source: SourceCode})
+	}
+	parts = append(parts, deferredPromptParts(def, true)...)
+	return parts
+}
+
 // chatBaseTools returns the built-in base tool set for a chat agent before
 // AugmentTools runs. Orchestration agents (auto) get no SDK DefaultTools so they
 // dispatch via platform/task tools instead of executing commands themselves.
@@ -225,14 +254,19 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		bashEnv = proxyEnvForTaskID(c.proxyAddr, c.proxyCACert, recordingProxyTaskID(ctx, nil)) // Bash subcommands go through the proxy + trust the CA by default
 	}
 
-	systemPrompt := chatSystem(agentKey, c.workDir, sessionWorkDir)
+	noSandboxNote := ""
 	if !isOrchestrationChatAgent(agentKey) && noSandbox {
-		systemPrompt += chatNoSandboxNote
+		noSandboxNote = chatNoSandboxNote
 	}
+	sandboxNote := ""
 	if info, ok := SandboxRunInfoFromContext(ctx); ok && strings.HasPrefix(info.TaskID, "retest-") {
-		systemPrompt += "\n**Sandbox paths**: Bash runs in /workspace, which is the same directory as the file-tool working directory above. Prefer relative paths when sharing files between Bash and file tools; their absolute path prefixes differ."
+		sandboxNote = "\n**Sandbox paths**: Bash runs in /workspace, which is the same directory as the file-tool working directory above. Prefer relative paths when sharing files between Bash and file tools; their absolute path prefixes differ."
 	}
-	system, boundary := deferredSystem(systemPrompt, def)
+	res, asmErr := AssembleSystem(chatPromptParts(agentKey, c.workDir, sessionWorkDir, noSandbox, noSandboxNote, sandboxNote, def), BoundaryWholePrompt)
+	if asmErr != nil {
+		return "", fmt.Errorf("chat system prompt assembly: %w", asmErr)
+	}
+	system, boundary := res.System, res.Boundary
 	opts := agentcore.Options{
 		Provider:        c.prov,
 		SystemPrompt:    system,

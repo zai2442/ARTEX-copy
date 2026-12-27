@@ -745,6 +745,36 @@ func plannerSystemWithMode(goal, dataDir, workDir string, compact bool) string {
 	return body + plannerCompactSystemNote(compact) + untrustedDataRules + plannerPlatformVoiceRule + plannerUnlockedChainsRule + plannerHistoryReadsRule + artifactSpec(workDir) + noiseProfileBlock()
 }
 
+// plannerPromptParts builds the planner's system prompt as PromptParts in legacy
+// order. lessons is the rendered frameLessonsBlock (may be ""); it becomes its own
+// trailing segment so the per-run nonce never sits inside the cacheable prefix.
+func plannerPromptParts(goal, dataDir, workDir string, compact bool, tools []actool.CoreTool, lessons string, def DeferredInfo) []PromptPart {
+	rp := renderSystemSource("planner", plannerDefaultTmpl, PlannerVars{Goal: goal, DataDir: dataDir})
+	parts := []PromptPart{{Name: "planner_body", Text: rp.Text, Lifecycle: TaskStable, Placement: PlacementSystem, Source: rp.Source}}
+	add := func(name, text string, lc Lifecycle) {
+		if text != "" {
+			parts = append(parts, PromptPart{Name: name, Text: text, Lifecycle: lc, Placement: PlacementSystem, Source: SourceCode})
+		}
+	}
+	add("compact_system_note", plannerCompactSystemNote(compact), TaskStable)
+	parts = append(parts,
+		PromptPart{Name: "untrusted_data_rules", Text: untrustedDataRules, Lifecycle: SessionStable, Placement: PlacementSystem, Source: SourceCode},
+		PromptPart{Name: "platform_voice_rule", Text: plannerPlatformVoiceRule, Lifecycle: SessionStable, Placement: PlacementSystem, Source: SourceCode},
+		PromptPart{Name: "unlocked_chains_rule", Text: plannerUnlockedChainsRule, Lifecycle: SessionStable, Placement: PlacementSystem, Source: SourceCode},
+		PromptPart{Name: "history_reads_rule", Text: plannerHistoryReadsRule, Lifecycle: SessionStable, Placement: PlacementSystem, Source: SourceCode},
+		PromptPart{Name: "artifact_spec", Text: artifactSpec(workDir), Lifecycle: TaskStable, Placement: PlacementSystem, Source: SourceCode},
+	)
+	add("noise_profile", noiseProfileBlock(), TaskStable)
+	// The search notice is derived from the concatenation so far (like legacy
+	// sysBody), so a stored template that already carries a hint is not repeated.
+	add("search_notice", plannerSearchNotice(joinPartText(parts), tools), TaskStable)
+	parts = append(parts, deferredPromptParts(def, true)...)
+	if lessons != "" {
+		parts = append(parts, PromptPart{Name: "lessons", Text: lessons, Lifecycle: PerRun, Placement: PlacementSystem, Source: SourceCode, SegmentStart: true})
+	}
+	return parts
+}
+
 // Plan runs one planning round. emit, if non-nil, receives the planner's execution
 // steps (so users can see how it reads the situation and judges goals — the
 // planner is the intent generator and was previously a black box). Returns whether
@@ -888,16 +918,17 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// The main run directory <workDir>/tasks/<taskID>/main; create it first.
 	taskDir := ensureRunDir(p.workDir, taskID, 0)
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
-	sysBody := plannerSystemWithMode(goal, p.workDir, taskDir, compactView)
-	sysBody += plannerSearchNotice(sysBody, tools)
+	lessons := frameLessonsBlock(p.lessonsBlock)
 	constraints := ""
 	if p.wantConstraints() {
 		constraints = constraintBlock(ts)
 	}
-	system, boundary := deferredSystem(sysBody, def)
-	if lessons := frameLessonsBlock(p.lessonsBlock); lessons != "" {
-		system = append(system, strings.TrimPrefix(lessons, "\n\n"))
+	parts := plannerPromptParts(goal, p.workDir, taskDir, compactView, tools, lessons, def)
+	res, asmErr := AssembleSystem(parts, BoundaryStaticPrefix)
+	if asmErr != nil {
+		return false, "", fmt.Errorf("planner system prompt assembly: %w", asmErr)
 	}
+	system, boundary := res.System, res.Boundary
 	// The planner has no wall-clock budget of its own; when a deadline exists, clamp
 	// MaxDuration to the remainder so a running planning round enters wrap-up when the
 	// task hits its deadline (timeout → task-timeout prompt; turns → per-run prompt).

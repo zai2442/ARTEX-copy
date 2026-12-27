@@ -594,6 +594,69 @@ func assembleWorkerSystem(staticPart, dynamicTail string, def DeferredInfo, spli
 	return []string{staticPart, dyn}, 1
 }
 
+// workerStaticPromptParts builds the worker's session/task-stable prefix as
+// PromptParts, in legacy order: body, code-owned tails, traffic/debrief rules,
+// then the search notice (derived from the concatenated prefix so a stored
+// template that already carries a hint is not repeated).
+func workerStaticPromptParts(proxyAddr, caCert, dataDir string, tools []actool.CoreTool) []PromptPart {
+	rp := renderSystemSource("worker", workerDefaultTmpl, WorkerVars{ProxyAddr: proxyAddr, DataDir: dataDir})
+	parts := []PromptPart{{Name: "worker_body", Text: rp.Text, Lifecycle: SessionStable, Placement: PlacementSystem, Source: rp.Source}}
+	if tail := untrustedContentTail(rp.Text); tail != "" {
+		parts = append(parts, PromptPart{Name: "untrusted_content_tail", Text: tail, Lifecycle: SessionStable, Placement: PlacementSystem, Source: SourceCode})
+	}
+	parts = append(parts, PromptPart{Name: "grants_rule", Text: workerGrantsRule, Lifecycle: SessionStable, Placement: PlacementSystem, Source: SourceCode})
+	if tb := workerTrafficBlock(caCert != ""); tb != "" {
+		parts = append(parts, PromptPart{Name: "traffic_block", Text: tb, Lifecycle: SessionStable, Placement: PlacementSystem, Source: SourceCode})
+	}
+	parts = append(parts, PromptPart{Name: "debrief_block", Text: workerDebriefBlock(), Lifecycle: SessionStable, Placement: PlacementSystem, Source: SourceCode})
+	if sn := workerSearchNotice(joinPartText(parts), tools); sn != "" {
+		parts = append(parts, PromptPart{Name: "search_notice", Text: sn, Lifecycle: TaskStable, Placement: PlacementSystem, Source: SourceCode})
+	}
+	return parts
+}
+
+// workerDynamicPromptParts builds the worker's per-run suffix as PromptParts, in
+// legacy order. availability/lessons/constraints/intentTask/launch are rendered
+// by the caller; an empty string omits its part. split marks the per-run artifact
+// spec as the start of the dynamic segment (ARTEX_CACHE_PREFIX=1).
+func workerDynamicPromptParts(runDir string, availability, lessons, constraints, intentTask, launch string, split bool) []PromptPart {
+	var parts []PromptPart
+	add := func(name, text string, lc Lifecycle) {
+		if text != "" {
+			parts = append(parts, PromptPart{Name: name, Text: text, Lifecycle: lc, Placement: PlacementSystem, Source: SourceCode})
+		}
+	}
+	parts = append(parts, PromptPart{Name: "artifact_spec", Text: workerArtifactSpec(runDir), Lifecycle: PerRun, Placement: PlacementSystem, Source: SourceCode, SegmentStart: split})
+	add("noise_profile", noiseProfileBlock(), TaskStable)
+	add("tool_availability", availability, TaskStable)
+	add("lessons", lessons, PerRun)
+	add("constraints", constraints, TaskStable)
+	add("intent_task", intentTask, PerRun)
+	add("launch_instruction", launch, PerRun)
+	return parts
+}
+
+// workerPromptParts assembles the worker's system prompt as PromptParts in legacy
+// order (static prefix → per-run suffix → deferred guidance/block). split is the
+// ARTEX_CACHE_PREFIX flag: when set, the per-run artifact spec starts a new
+// segment and the deferred-tools block merges into the dynamic segment; when
+// clear, everything except the deferred-tools block merges into one segment.
+func workerPromptParts(proxyAddr, caCert, dataDir, runDir string, tools []actool.CoreTool, availability, lessons, constraints, intentTask, launch string, def DeferredInfo, split bool) []PromptPart {
+	parts := workerStaticPromptParts(proxyAddr, caCert, dataDir, tools)
+	parts = append(parts, workerDynamicPromptParts(runDir, availability, lessons, constraints, intentTask, launch, split)...)
+	parts = append(parts, deferredPromptParts(def, !split)...)
+	return parts
+}
+
+// workerBoundaryMode maps the cache-prefix flag to the assembler's boundary mode:
+// flag on exposes the static prefix; flag off caches the whole prompt (legacy).
+func workerBoundaryMode(split bool) BoundaryMode {
+	if split {
+		return BoundaryStaticPrefix
+	}
+	return BoundaryWholePrompt
+}
+
 // workerRunLimitsLine summarizes the real wall-clock, turn, and intent token
 // caps for this run so the worker can pace work and write back findings before
 // settlement. Emitted in the launch user message (never in static system[0]).
@@ -851,17 +914,16 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		}
 	}
 	overview += deadEndsBlock(ts, workerEnv)
-	staticPart, dynamicTail := workerSystemParts(w.proxyAddr, w.proxyCACert, w.workDir, runDir)
-	staticPart += workerSearchNotice(staticPart, tools)
-	dynamicTail += toolAvailabilityBlock(ctx)
-	dynamicTail += frameLessonsBlock(w.lessonsBlock)
+	availability := toolAvailabilityBlock(ctx)
+	lessons := frameLessonsBlock(w.lessonsBlock)
+	constraints := ""
 	if w.wantConstraints() {
-		dynamicTail += constraintBlock(ts) // inject the operation constraints (if any) into the system prompt; the worker strictly obeys them during execution
+		constraints = constraintBlock(ts) // inject the operation constraints (if any) into the system prompt; the worker strictly obeys them during execution
 	}
 	// intent block → launch instruction in the system tail; intent-anchored assets
 	// carry target-influenced fields (PageTitle, Description, etc.) and go into
 	// the launch user message inside workerEnv's data envelope (#124).
-	dynamicTail += renderIntentTask(intent)
+	intentTask := renderIntentTask(intent)
 	if as != nil {
 		if ids := intentAssetIDs(intent); len(ids) > 0 {
 			if assets, err := as.GetByIDs(ids); err == nil && len(assets) > 0 {
@@ -893,8 +955,13 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 			overview += frontier
 		}
 	}
-	dynamicTail += "\n\nStart executing the intent above: do only it, produce only facts, assets, findings, stop when done."
-	system, boundary := assembleWorkerSystem(staticPart, dynamicTail, def, cachePrefixEnabled())
+	launch := "\n\nStart executing the intent above: do only it, produce only facts, assets, findings, stop when done."
+	parts := workerPromptParts(w.proxyAddr, w.proxyCACert, w.workDir, runDir, tools, availability, lessons, constraints, intentTask, launch, def, cachePrefixEnabled())
+	res, asmErr := AssembleSystem(parts, workerBoundaryMode(cachePrefixEnabled()))
+	if asmErr != nil {
+		return "", WriteCounts{}, fmt.Errorf("worker system prompt assembly: %w", asmErr)
+	}
+	system, boundary := res.System, res.Boundary
 	// The task-level deadline (injected via ctx) clamps this run's wall-clock budget +
 	// decides the wrap-up prompt (see taskclock.go).
 	tc := taskClockFrom(ctx)

@@ -32,6 +32,34 @@ func deferredSystem(sysText string, def DeferredInfo) (system []string, boundary
 	return system, boundary
 }
 
+// deferredPromptParts renders the deferred guidance and the deferred-tools block
+// as PromptParts, in the same order deferredSystem appends them. When
+// blockSeparate is true the block becomes its own System segment (legacy
+// deferredSystem); otherwise it merges into the current segment with a "\n\n"
+// prefix (legacy worker split). All deferred content is SessionStable.
+func deferredPromptParts(def DeferredInfo, blockSeparate bool) []PromptPart {
+	var parts []PromptPart
+	add := func(name, text string) {
+		if text != "" {
+			parts = append(parts, PromptPart{Name: name, Text: text, Lifecycle: SessionStable, Placement: PlacementSystem, Source: SourceCode})
+		}
+	}
+	add("finding_guidance", def.FindingGuidance)
+	add("skill_index", def.SkillIndex)
+	add("dnslog_guidance", def.DNSLogGuidance)
+	add("ssrf_verification_guidance", def.SSRFVerificationGuidance)
+	if block := actool.RenderDeferredToolsBlock(def.GlobalNames); block != "" {
+		p := PromptPart{Name: "available_deferred_tools", Text: block, Lifecycle: SessionStable, Placement: PlacementSystem, Source: SourceCode}
+		if blockSeparate {
+			p.SegmentStart = true
+		} else {
+			p.Text = "\n\n" + block
+		}
+		parts = append(parts, p)
+	}
+	return parts
+}
+
 // skillIndexMax bounds the names-only skill index. Skills are meant to be few and
 // short-named; the bound only exists so an agent with a hundred skills cannot push
 // its own instructions out of the prompt.
